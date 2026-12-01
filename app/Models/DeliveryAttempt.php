@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Database\Factories\DeliveryAttemptFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class DeliveryAttempt extends BaseModel
@@ -21,6 +22,14 @@ class DeliveryAttempt extends BaseModel
         'error',
         'duration_ms',
     ];
+
+    /**
+     * @return DeliveryAttemptFactory
+     */
+    protected static function newFactory(): DeliveryAttemptFactory
+    {
+        return DeliveryAttemptFactory::new();
+    }
 
     /**
      * @return BelongsTo<GameEvent, $this>

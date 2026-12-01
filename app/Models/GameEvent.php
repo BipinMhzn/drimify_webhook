@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Enums\EventStatus;
 use App\Enums\EventType;
+use Database\Factories\GameEventFactory;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class GameEvent extends BaseModel
@@ -24,6 +25,15 @@ class GameEvent extends BaseModel
         'delivered_at',
         'last_error',
     ];
+
+
+    /**
+     * @return GameEventFactory
+     */
+    protected static function newFactory(): GameEventFactory
+    {
+        return GameEventFactory::new();
+    }
 
     /**
      * @return HasMany<DeliveryAttempt, $this>
