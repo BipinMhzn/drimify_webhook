@@ -68,13 +68,21 @@ class SendGameEventsCommand extends Command
 
             $eventId = 'evt_'.Str::random(8);
 
-            $gameEvent = GameEvent::create([
-                'event_id' => $eventId,
-                'event_type' => EventType::GameCompleted,
-                'payload' => $this->fakePayload($eventId),
-                'target_url' => $targetUrl,
-                'status' => EventStatus::Pending,
-            ]);
+            $gameEvent = GameEvent::firstOrCreate(
+                ['event_id' => $eventId],
+                [
+                    'event_type' => EventType::GameCompleted,
+                    'payload' => $this->fakePayload($eventId),
+                    'target_url' => $targetUrl,
+                    'status' => EventStatus::Pending,
+                ],
+            );
+
+            if (! $gameEvent->wasRecentlyCreated) {
+                $this->warn("Skipped duplicate event ID {$gameEvent->event_id}");
+
+                continue;
+            }
 
             GameCompleted::dispatch($gameEvent);
 

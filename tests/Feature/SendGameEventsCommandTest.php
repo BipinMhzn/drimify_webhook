@@ -5,9 +5,11 @@ namespace Tests\Feature;
 use App\Console\Commands\SendGameEventsCommand;
 use App\Enums\EventStatus;
 use App\Enums\EventType;
+use App\Models\DeliveryAttempt;
 use App\Models\GameEvent;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 class SendGameEventsCommandTest extends TestCase
@@ -100,6 +102,32 @@ class SendGameEventsCommandTest extends TestCase
         $this->assertSame(self::BASE_URL.'/'.self::TEST_ID.'/flaky', $event->target_url);
         $this->assertSame(3, $event->deliveryAttempts()->count());
         Http::assertSent(fn ($request) => $request->url() === self::BASE_URL.'/'.self::TEST_ID.'/flaky');
+    }
+
+    public function test_duplicate_event_id_is_not_dispatched_again(): void
+    {
+        Http::fake();
+
+        // An event with this ID was already generated and delivered.
+        GameEvent::factory()->delivered()->create(['event_id' => 'evt_fixedid']);
+
+        // Force the generator to produce the same ID again.
+        Str::createRandomStringsUsing(fn () => 'fixedid');
+
+        try {
+            $this->artisan('drimify:send-events')
+                ->expectsChoice('Which test endpoint should receive the events?', 'hook', SendGameEventsCommand::SCENARIOS)
+                ->expectsQuestion('What is your Drimify user ID?', self::TEST_ID)
+                ->expectsQuestion('How many events should be sent?', '1')
+                ->assertSuccessful();
+        } finally {
+            Str::createRandomStringsNormally();
+        }
+
+        // No new event was written, nothing was dispatched or delivered.
+        $this->assertSame(1, GameEvent::count());
+        $this->assertSame(0, DeliveryAttempt::count());
+        Http::assertNothingSent();
     }
 
     public function test_rejects_empty_test_id_and_invalid_event_counts_and_asks_again(): void
