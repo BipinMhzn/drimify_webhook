@@ -14,13 +14,17 @@ readonly class WebhookDispatcher
     public function __construct(
         private WebhookSigner $signer,
         /** Pauses between attempts; injectable so tests can observe delays. */
-        private ?\Closure     $sleeper = null,
+        private ?\Closure $sleeper = null,
     ) {}
 
     /**
-     * Deliver a game event to its target URL, retrying with growing
-     * delays until the client answers 2xx, the failure is not retryable,
-     * or the attempt budget is exhausted.
+     * Deliver a game event to its target URL, retrying until the client
+     * answers 2xx, the failure is not retryable, or the attempt budget
+     * is exhausted. Each retry waits longer for the client's answer:
+     * the base timeout grows by the backoff value pacing that attempt,
+     * so a slow-but-working client can still be delivered to. The
+     * pause between attempts is the client's Retry-After when it sent
+     * one, otherwise a fixed one-second breather.
      *
      * Every attempt is recorded in the delivery log
      * (delivery_attempts), whatever the outcome.
@@ -31,8 +35,9 @@ readonly class WebhookDispatcher
     {
         $body = json_encode($event->payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
 
-        $maxAttempts = config('drimify.max_attempts', 4);
+        $maxAttempts = (int) config('drimify.max_attempts');
         $backoff = config('drimify.backoff');
+        $baseTimeout = (int) config('drimify.timeout');
 
         $lastError = null;
         $lastStatus = null;
@@ -40,11 +45,13 @@ readonly class WebhookDispatcher
 
         for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
             if ($attempt > 1) {
-                $this->wait($this->delayForAttempt($attempt, $backoff, $retryAfterSeconds));
+                $this->wait(is_null($retryAfterSeconds) ? 1 : $retryAfterSeconds);
             }
 
+            $timeout = $this->timeoutForAttempt($attempt, $baseTimeout, $backoff);
+
             $startedAt = hrtime(true);
-            [$response, $error, $retryAfterSeconds] = $this->send($event->target_url, $body);
+            [$response, $error, $retryAfterSeconds] = $this->send($event->target_url, $body, $timeout);
             $durationMs = (int) round((hrtime(true) - $startedAt) / 1e6);
 
             $status = $response?->status();
@@ -89,19 +96,20 @@ readonly class WebhookDispatcher
     }
 
     /**
-     * POST the signed payload. Returns the response, an error message
-     * when the request never got a response (timeout, connection
-     * error), and the delay the client asked for via Retry-After when
-     * it answered 429 (capped at 60 seconds).
+     * POST the signed payload, giving up on the client after $timeout
+     * seconds. Returns the response, an error message when the request
+     * never got a response (timeout, connection error), and the delay
+     * the client asked for via Retry-After when it answered 429
+     * (capped at 60 seconds).
      *
      * @return array{0: ?Response, 1: ?string, 2: ?int}
      */
-    private function send(string $url, string $body): array
+    private function send(string $url, string $body, int $timeout): array
     {
         $timestamp = time();
 
         try {
-            $response = Http::timeout(config('drimify.timeout'))
+            $response = Http::timeout($timeout)
                 ->withHeaders([
                     'X-Drimify-Timestamp' => (string) $timestamp,
                     'X-Drimify-Signature' => $this->signer->sign($timestamp, $body),
@@ -113,7 +121,11 @@ readonly class WebhookDispatcher
 
             $retryAfterSeconds = null;
             if ($response->status() === 429) {
-                $retryAfterSeconds = min(60, (int) ($response->header('Retry-After') ?: 0)) ?: null;
+                $retryAfter = (int) $response->header('Retry-After');
+
+                if ($retryAfter > 0) {
+                    $retryAfterSeconds = min($retryAfter, 60);
+                }
             }
 
             return [$response, null, $retryAfterSeconds];
@@ -142,21 +154,18 @@ readonly class WebhookDispatcher
     }
 
     /**
-     * Delay before the given attempt: the growing backoff schedule, or
-     * longer when the client asked for it via Retry-After on the
-     * previous attempt.
+     * Timeout for the given attempt: the base timeout on the first
+     * try, then grown by the same backoff value that paces that
+     * retry. Public so the schedule can be unit-tested.
      */
-    private function delayForAttempt(int $attempt, array $backoff, ?int $retryAfterSeconds): int
+    public function timeoutForAttempt(int $attempt, int $baseTimeout, array $backoff): int
     {
-        $delay = $backoff[$attempt - 2]
-            ?? $backoff[array_key_last($backoff)]
-            ?? 1;
-
-        if ($retryAfterSeconds !== null) {
-            $delay = max($delay, $retryAfterSeconds);
+        if ($attempt === 1 || $backoff === []) {
+            return $baseTimeout;
         }
 
-        return (int) $delay;
+        return $baseTimeout + ($backoff[$attempt - 2]
+            ?? $backoff[array_key_last($backoff)]);
     }
 
     private function wait(int $seconds): void

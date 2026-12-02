@@ -1,8 +1,9 @@
 # Drimify webhook sender
 
 The outbound half of a webhook system: when a player finishes a game, this app
-POSTs the result to the client's system as signed JSON — with retries, growing
-backoff, duplicate protection and a full delivery log. Built in PHP on
+POSTs the result to the client's system as signed JSON — with retries, an
+escalating per-attempt timeout, Retry-After-aware pacing, duplicate
+protection and a full delivery log. Built in PHP on
 Laravel, as the smallest version that works.
 
 ## Requirements
@@ -28,9 +29,9 @@ Configure the client endpoint and signing secret in `.env`:
 | `DB_*` | Database connection (`.env.example` defaults to Postgres) |
 | `DRIMIFY_WEBHOOK_SECRET` | Shared secret used to sign every request |
 | `DRIMIFY_WEBHOOK_BASE_URL` | Client hooks base, e.g. `https://digitaservice.com/crm/hooks` |
-| `DRIMIFY_WEBHOOK_TIMEOUT` | Seconds to wait for the client's answer (default 5, as the task requires) |
-| `DRIMIFY_WEBHOOK_MAX_ATTEMPTS` | Total delivery attempts per event (default 4) |
-| `DRIMIFY_WEBHOOK_BACKOFF` | Growing delays between attempts, in seconds (default `1,5,25`) |
+| `DRIMIFY_WEBHOOK_TIMEOUT` | Seconds to wait for the client's answer on the first attempt (default 5) |
+| `DRIMIFY_WEBHOOK_MAX_ATTEMPTS` | Total delivery attempts per event (default 5) |
+| `DRIMIFY_WEBHOOK_BACKOFF` | Timeout growth per retry, in seconds: retry *n* waits base + value *n*-1 (default `1,5,10` → 5s, 6s, 10s, 15s, 15s) |
 
 ## Usage
 
@@ -43,9 +44,10 @@ Drimify user ID and how many events to send. The command generates fake
 `game.completed` events and delivers each one immediately:
 
 - **hook** — normal endpoint, answers 200; events deliver on the first attempt
-- **fail** — always 503; events retry with backoff, then are marked failed
-- **slow** — answers after 10s, longer than the required 5s timeout; every
-  attempt times out and the event fails — by design
+- **fail** — always 503; events retry, then are marked failed
+- **slow** — answers after 10s; the first three attempts (5s, 6s and 10s
+  timeouts) miss the ~10.4s answer, the fourth waits 15s and delivers
+  (unless the endpoint's rate limit adds a 429 detour)
 - **flaky** — 503 twice, then 200; events deliver on the third attempt
 
 ## How it works
@@ -107,9 +109,13 @@ attempts exist.
 - Unit: the signer reproduces the exact published signature vector, and
   changes with timestamp, body or secret.
 - Feature: the dispatcher's retry behaviour against a fake HTTP client —
-  backoff delays (observed via an injectable sleeper, no real sleeping),
-  Retry-After handling, timeout classification, no-retry on 404, exhausted
-  budget, correct headers and byte-identical body on every attempt.
+  pause lengths (observed via an injectable sleeper, no real sleeping),
+  Retry-After replacing the default 1-second breather, timeout
+  classification, no-retry on 404, exhausted budget, correct headers and
+  byte-identical body on every attempt.
+- Unit: the timeout schedule — the base timeout grows by the backoff value
+  pacing each retry, reuses the last value beyond the schedule, and stays at
+  the base with an empty backoff config.
 - Feature: the interactive command flows — scenario choice, validated ID
   and count, URL building, and that a duplicate event ID dispatches nothing.
 

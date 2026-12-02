@@ -72,7 +72,7 @@ class WebhookDispatcherTest extends TestCase
         ]);
     }
 
-    public function test_retries_server_errors_with_growing_delays_until_success(): void
+    public function test_retries_server_errors_until_success(): void
     {
         $event = GameEvent::factory()->create(['target_url' => self::URL]);
 
@@ -91,7 +91,9 @@ class WebhookDispatcherTest extends TestCase
             [false, false, true],
             DeliveryAttempt::where('game_event_id', $event->id)->orderBy('attempt_number')->pluck('success')->all()
         );
-        $this->assertSame([1, 5], $this->delays);
+
+        // 503s carry no Retry-After, so each retry waits only the fixed breather.
+        $this->assertSame([1, 1], $this->delays);
     }
 
     public function test_retries_timeouts_then_gives_up_as_failed(): void
@@ -107,13 +109,14 @@ class WebhookDispatcherTest extends TestCase
         $this->assertSame(EventStatus::Failed, $result->status);
         $this->assertSame('connection error: cURL error 28: operation timed out', $result->last_error);
 
-        // Every attempt timed out and was recorded as such.
+        // Every attempt timed out and was recorded as such; a timeout
+        // carries no Retry-After, so only the fixed breather was waited.
         $this->assertSame(4, DeliveryAttempt::where('game_event_id', $event->id)->count());
         $this->assertSame(
             [null, null, null, null],
             DeliveryAttempt::where('game_event_id', $event->id)->orderBy('attempt_number')->pluck('response_status')->all()
         );
-        $this->assertSame([1, 5, 25], $this->delays);
+        $this->assertSame([1, 1, 1], $this->delays);
     }
 
     public function test_does_not_retry_permanent_client_errors(): void
@@ -163,7 +166,7 @@ class WebhookDispatcherTest extends TestCase
             DeliveryAttempt::where('game_event_id', $event->id)->orderBy('attempt_number')->pluck('response_status')->all()
         );
 
-        // Retry-After (30s) must stretch the backoff delay (1s).
+        // Retry-After (30s) replaces the default 1-second breather.
         $this->assertSame([30], $this->delays);
     }
 

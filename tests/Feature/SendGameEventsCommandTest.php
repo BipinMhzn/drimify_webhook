@@ -27,6 +27,7 @@ class SendGameEventsCommandTest extends TestCase
         config([
             'drimify.secret' => 'test_secret_example',
             'drimify.backoff' => [0, 0, 0],
+            'drimify.max_attempts' => 5,
             'drimify.base_url' => self::BASE_URL,
         ]);
     }
@@ -79,7 +80,7 @@ class SendGameEventsCommandTest extends TestCase
         $event = GameEvent::sole();
         $this->assertSame(EventStatus::Failed, $event->status);
         $this->assertSame('HTTP 503', $event->last_error);
-        $this->assertSame(4, $event->deliveryAttempts()->count());
+        $this->assertSame(5, $event->deliveryAttempts()->count());
     }
 
     public function test_flaky_scenario_delivers_after_retries_on_scenario_url(): void
