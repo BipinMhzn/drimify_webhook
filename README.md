@@ -22,16 +22,33 @@ php artisan key:generate
 php artisan migrate
 ```
 
-Configure the client endpoint and signing secret in `.env`:
+Then set the signing secret in `.env`:
 
-| Variable | Meaning |
-| --- | --- |
-| `DB_*` | Database connection (`.env.example` defaults to Postgres) |
-| `DRIMIFY_WEBHOOK_SECRET` | Shared secret used to sign every request |
-| `DRIMIFY_WEBHOOK_BASE_URL` | Client hooks base, e.g. `https://digitaservice.com/crm/hooks` |
-| `DRIMIFY_WEBHOOK_TIMEOUT` | Seconds to wait for the client's answer on the first attempt (default 5) |
-| `DRIMIFY_WEBHOOK_MAX_ATTEMPTS` | Total delivery attempts per event (default 5) |
-| `DRIMIFY_WEBHOOK_BACKOFF` | Timeout growth per retry, in seconds: retry *n* waits base + value *n*-1 (default `1,5,10` → 5s, 6s, 10s, 15s, 15s) |
+```sh
+DRIMIFY_WEBHOOK_SECRET=<shared secret>
+```
+
+The other Drimify variables are optional and have working defaults (see
+`config/drimify.php`); override them in `.env` only if needed:
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `DRIMIFY_WEBHOOK_BASE_URL` | Client hooks base | `https://digitaservice.com/crm/hooks` |
+| `DRIMIFY_WEBHOOK_TIMEOUT` | Seconds to wait for the client's answer on the first attempt | 5 |
+| `DRIMIFY_WEBHOOK_MAX_ATTEMPTS` | Total delivery attempts per event | 5 |
+| `DRIMIFY_WEBHOOK_BACKOFF` | Timeout growth per retry, in seconds: retry *n* waits base + value * n*-1 | `1,5,10` (→ 5s, 6s, 10s, 15s, 15s) |
+
+The database connection is PostgreSQL, and `.env.example` ships with local
+defaults — adjust them in `.env` if your Postgres setup differs:
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `DB_CONNECTION` | Database driver | `pgsql` |
+| `DB_HOST` | Database host | `127.0.0.1` |
+| `DB_PORT` | Database port | `5432` |
+| `DB_DATABASE` | Database name | `drimify_webhook` |
+| `DB_USERNAME` | Database user | `root` |
+| `DB_PASSWORD` | Database password | *(empty)* |
 
 ## Usage
 
