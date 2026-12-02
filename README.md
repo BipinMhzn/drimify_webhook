@@ -1,58 +1,142 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Drimify webhook sender
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+The outbound half of a webhook system: when a player finishes a game, this app
+POSTs the result to the client's system as signed JSON — with retries, growing
+backoff, duplicate protection and a full delivery log. Built in PHP on
+Laravel, as the smallest version that works.
 
-## About Laravel
+## Requirements
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+- PHP 8.1 or newer (developed on 8.5)
+- Composer
+- PostgreSQL (any database Laravel supports works; the test suite runs on
+  in-memory SQLite)
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+## Setup
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
-
-## Learning Laravel
-
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
-
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
-
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
-
-## Agentic Development
-
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
-
-```bash
-composer require laravel/boost --dev
-
-php artisan boost:install
+```sh
+composer install
+cp .env.example .env
+php artisan key:generate
+php artisan migrate
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+Configure the client endpoint and signing secret in `.env`:
 
-## Contributing
+| Variable | Meaning |
+| --- | --- |
+| `DB_*` | Database connection (`.env.example` defaults to Postgres) |
+| `DRIMIFY_WEBHOOK_SECRET` | Shared secret used to sign every request |
+| `DRIMIFY_WEBHOOK_BASE_URL` | Client hooks base, e.g. `https://digitaservice.com/crm/hooks` |
+| `DRIMIFY_WEBHOOK_TIMEOUT` | Seconds to wait for the client's answer (default 5, as the task requires) |
+| `DRIMIFY_WEBHOOK_MAX_ATTEMPTS` | Total delivery attempts per event (default 4) |
+| `DRIMIFY_WEBHOOK_BACKOFF` | Growing delays between attempts, in seconds (default `1,5,25`) |
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+## Usage
 
-## Code of Conduct
+```sh
+php artisan drimify:send-events
+```
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+Interactive: pick a test endpoint (hook / fail / slow / flaky), enter your
+Drimify user ID and how many events to send. The command generates fake
+`game.completed` events and delivers each one immediately:
 
-## Security Vulnerabilities
+- **hook** — normal endpoint, answers 200; events deliver on the first attempt
+- **fail** — always 503; events retry with backoff, then are marked failed
+- **slow** — answers after 10s, longer than the required 5s timeout; every
+  attempt times out and the event fails — by design
+- **flaky** — 503 twice, then 200; events deliver on the third attempt
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+## How it works
 
-## License
+```
+drimify:send-events
+   └── GameEvent::firstOrCreate(...)            persisted, unique event_id
+        └── GameCompleted event dispatched       domain event
+             └── DispatchGameWebhook listener
+                  └── WebhookDispatcher::deliver  signed POST + retries
+                       └── delivery_attempts row per attempt
+```
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+**Signing.** Each attempt is signed with HMAC-SHA256 over
+`<timestamp>.<body>` and sent with `X-Drimify-Timestamp` and
+`X-Drimify-Signature: sha256=<hex digest>`. The body is encoded once and sent
+byte-for-byte, so the signature always matches what is on the wire. A fresh
+timestamp is used per attempt, so a retried request still sits inside the
+receiver's 5-minute window. The signer has a known-answer unit test against
+the published signature vector.
+
+**Retry policy.** Timeouts, connection errors and 5xx are transient: retry.
+429 means "not now": retry, honouring `Retry-After` (capped at 60s). Every
+other 4xx (401, 404, 422...) means the request itself is wrong: fail
+immediately, an identical retry cannot succeed. Up to 4 attempts, waiting
+1s → 5s → 25s between them (all configurable).
+
+**No duplicates.** Every event carries a unique `event_id` in its payload, so
+the client ignores any copy it already received — which matters, because
+delivery is at-least-once: when an attempt times out we cannot know whether
+the client processed it, so we re-send. On our side `firstOrCreate` guarantees
+no duplicate row is ever written and `wasRecentlyCreated` guards the dispatch.
+
+**Delivery log.** Every attempt is recorded in `delivery_attempts` with its
+HTTP status (or the connection error), the reason for failure and how long
+it took. The event's final status (`pending` / `delivered` / `failed`) and
+`last_error` live on the event itself.
+
+## Where the data lives and why
+
+Two PostgreSQL tables (via Eloquent models with UUID keys):
+
+| Table | Purpose | Key columns |
+| --- | --- | --- |
+| `game_events` | One row per game result to deliver | `event_id` (unique), `event_type`, `payload` (json), `target_url`, `status`, `delivered_at`, `last_error` |
+| `delivery_attempts` | One row per attempt, the delivery log | `game_event_id`, `attempt_number`, `response_status`, `success`, `error`, `duration_ms` |
+
+A database rather than files because retries and deduplication need
+transactional writes and queries ("does this event_id exist?", "which
+attempts belong to this event?"), and because the delivery log is the
+deliverable the client can audit. The foreign key uses `restrictOnDelete`:
+the delivery log is an audit trail, so an event cannot be deleted while its
+attempts exist.
+
+## How I tested
+
+**Automated (20 tests, `php artisan test`):**
+
+- Unit: the signer reproduces the exact published signature vector, and
+  changes with timestamp, body or secret.
+- Feature: the dispatcher's retry behaviour against a fake HTTP client —
+  backoff delays (observed via an injectable sleeper, no real sleeping),
+  Retry-After handling, timeout classification, no-retry on 404, exhausted
+  budget, correct headers and byte-identical body on every attempt.
+- Feature: the interactive command flows — scenario choice, validated ID
+  and count, URL building, and that a duplicate event ID dispatches nothing.
+
+**End-to-end against the real endpoint:** all four scenarios with 5 events
+each, verified in the delivery log: flaky events deliver on the third
+attempt, fail events exhaust the budget and record `HTTP 503`, slow events
+fail with 5-second timeouts and the endpoint's rate-limit refusals (429),
+and every request arrives signature-valid.
+
+## What isn't done, and what I'd do next
+
+- **Queue the delivery.** Delivery is synchronous to keep the retry loop
+  visible and testable; in production the dispatcher would run as a queued
+  job with Laravel's `backoff`/`tries`, so a slow client never blocks the
+  trigger.
+- **Inbound trigger.** The task asks us to generate the events ourselves, so
+  the trigger is an artisan command. In production a `GameCompleted` domain
+  event fired by the game engine would drive the same listener; an inbound
+  API would add auth, validation and rate limiting that this exercise did
+  not need.
+- **Stuck-event sweeper.** A scheduled task to re-drive `pending` events
+  after crashes, and alerting on the `failed` count.
+- **Per-client rate limiting.** The command paces itself (1s between
+  events); a real deployment would use a shared rate limiter per client URL
+  and respect the 60-requests/minute contract across workers.
+- **Secret rotation.** One shared secret from config; supporting two
+  overlapping secrets during rotation is a natural next step.
+
+Out of scope per the task: a user interface, client management, scaling.
+`AI_NOTES.md` documents how AI tools were used along the way.
